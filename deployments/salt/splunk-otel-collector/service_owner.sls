@@ -1,6 +1,6 @@
-{% set splunk_service_user = salt['pillar.get']('splunk-otel-collector:splunk_service_user', 'splunk-otel-collector') %}
+{% set splunk_service_user = salt['pillar.get']('splunk-otel-collector:splunk_service_user', 'splunk-otel-collector') or 'splunk-otel-collector' %}
 
-{% set splunk_service_group = salt['pillar.get']('splunk-otel-collector:splunk_service_group', 'splunk-otel-collector') %}
+{% set splunk_service_group = salt['pillar.get']('splunk-otel-collector:splunk_service_group', 'splunk-otel-collector') or 'splunk-otel-collector' %}
 
 splunk_service_group:
   group.present:
@@ -18,8 +18,8 @@ splunk_service_user:
     - shell: /sbin/nologin
 {% endif %}
     - createhome: /etc/otel/collector
-    - groups:
-      - {{ splunk_service_group }}
+    - gid: {{ splunk_service_group }}
+    - usergroup: False
     - unless: getent passwd {{ splunk_service_user }}
     - watch:
       - group: splunk_service_group

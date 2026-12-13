@@ -18,14 +18,20 @@ package tests
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/signalfx/splunk-otel-collector/tests/testutils"
 )
+
+// enableExpvar turns on zpages expvar, which the shipped configs leave disabled,
+// so that the tests can read the initial and effective config from /debug/expvarz.
+const enableExpvar = "--set=extensions.zpages.expvar.enabled=true"
 
 func TestDefaultGatewayConfig(t *testing.T) {
 	for _, ip := range []string{"default", "0.0.0.0"} {
@@ -45,7 +51,7 @@ func TestDefaultGatewayConfig(t *testing.T) {
 					if ip != "default" {
 						env["SPLUNK_LISTEN_INTERFACE"] = ip
 					}
-					return collector.WithArgs().WithEnv(env)
+					return collector.WithArgs(enableExpvar).WithEnv(env)
 				},
 			)
 			defer shutdown()
@@ -130,6 +136,9 @@ func TestDefaultGatewayConfig(t *testing.T) {
 					"http_forwarder/opamp_splunk_o11y": map[string]any{
 						"egress": map[string]any{
 							"endpoint": "https://ingest.not.real.observability.splunkcloud.com",
+							"headers": map[string]any{
+								"X-SF-Token": "<redacted>",
+							},
 						},
 						"ingress": map[string]any{
 							"endpoint": fmt.Sprintf("%s:4320", ip),
@@ -158,7 +167,6 @@ func TestDefaultGatewayConfig(t *testing.T) {
 						},
 					},
 					"zpages": map[string]any{
-						"endpoint": fmt.Sprintf("%s:55679", ip),
 						"expvar": map[string]any{
 							"enabled": true,
 						},
@@ -172,9 +180,17 @@ func TestDefaultGatewayConfig(t *testing.T) {
 						"check_interval": "2s",
 						"limit_mib":      460,
 					},
-					"resourcedetection/internal": map[string]any{
+					"resource_detection/internal": map[string]any{
 						"detectors": []any{"gcp", "ecs", "ec2", "azure", "system"},
 						"override":  true,
+					},
+					"transform/limit_histogram_buckets": map[string]any{
+						"metric_statements": []any{
+							map[string]any{
+								"context":    "datapoint",
+								"statements": []any{`merge_histogram_buckets(32, method="limit_buckets")`},
+							},
+						},
 					},
 				},
 				"receivers": map[string]any{
@@ -263,7 +279,7 @@ func TestDefaultGatewayConfig(t *testing.T) {
 							"level": "info",
 						},
 					},
-					"extensions": []any{"headers_setter", "health_check", "http_forwarder", "http_forwarder/opamp_splunk_o11y", "http_forwarder/signalfx", "zpages", "config_source_telemetry"},
+					"extensions": []any{"headers_setter", "health_check", "http_forwarder", "http_forwarder/opamp_splunk_o11y", "http_forwarder/signalfx", "opamp/splunk_o11y", "zpages", "config_source_telemetry"},
 					"pipelines": map[string]any{
 						"logs": map[string]any{
 							"exporters":  []any{"splunk_hec", "splunk_hec/profiling"},
@@ -281,12 +297,12 @@ func TestDefaultGatewayConfig(t *testing.T) {
 						},
 						"metrics": map[string]any{
 							"exporters":  []any{"signalfx"},
-							"processors": []any{"memory_limiter", "batch"},
+							"processors": []any{"memory_limiter", "transform/limit_histogram_buckets", "batch"},
 							"receivers":  []any{"otlp"},
 						},
 						"metrics/internal": map[string]any{
 							"exporters":  []any{"signalfx/internal"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection/internal"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection/internal"},
 							"receivers":  []any{"prometheus/internal"},
 						},
 						"traces": map[string]any{
@@ -321,6 +337,7 @@ func TestDefaultAgentConfig(t *testing.T) {
 					}
 					return collector.WithArgs(
 						"--config", "/etc/otel/collector/agent_config.yaml",
+						enableExpvar,
 					).WithEnv(env)
 				},
 			)
@@ -408,6 +425,9 @@ func TestDefaultAgentConfig(t *testing.T) {
 					"http_forwarder/opamp_splunk_o11y": map[string]any{
 						"egress": map[string]any{
 							"endpoint": "https://ingest.not.real.observability.splunkcloud.com",
+							"headers": map[string]any{
+								"X-SF-Token": "<redacted>",
+							},
 						},
 						"ingress": map[string]any{
 							"endpoint": fmt.Sprintf("%s:4320", ip),
@@ -441,13 +461,20 @@ func TestDefaultAgentConfig(t *testing.T) {
 						"check_interval": "2s",
 						"limit_mib":      460,
 					},
-					"resourcedetection": map[string]any{
+					"resource_detection": map[string]any{
 						"detectors": []any{"gcp", "ecs", "ec2", "azure", "system"},
 						"override":  true,
 					},
+					"transform/limit_histogram_buckets": map[string]any{
+						"metric_statements": []any{
+							map[string]any{
+								"context":    "datapoint",
+								"statements": []any{`merge_histogram_buckets(32, method="limit_buckets")`},
+							},
+						},
+					},
 				},
 				"receivers": map[string]any{
-					"fluent_forward": map[string]any{"endpoint": fmt.Sprintf("%s:8006", ip)},
 					"host_metrics": map[string]any{
 						"collection_interval": "10s",
 						"scrapers": map[string]any{
@@ -507,36 +534,36 @@ func TestDefaultAgentConfig(t *testing.T) {
 					"nop":                    nil,
 				},
 				"service": map[string]any{
-					"extensions": []any{"headers_setter", "health_check", "http_forwarder", "http_forwarder/opamp_splunk_o11y", "zpages", "config_source_telemetry"},
+					"extensions": []any{"headers_setter", "health_check", "http_forwarder", "http_forwarder/opamp_splunk_o11y", "opamp/splunk_o11y", "zpages", "config_source_telemetry"},
 					"pipelines": map[string]any{
 						"logs": map[string]any{
 							"exporters":  []any{"splunk_hec", "splunk_hec/profiling"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
-							"receivers":  []any{"fluent_forward", "otlp"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection"},
+							"receivers":  []any{"otlp"},
 						},
 						"logs/signalfx": map[string]any{
 							"exporters":  []any{"signalfx"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection"},
 							"receivers":  []any{"smartagent/processlist"},
 						},
 						"metrics": map[string]any{
 							"exporters":  []any{"signalfx"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
+							"processors": []any{"memory_limiter", "transform/limit_histogram_buckets", "batch", "resource_detection"},
 							"receivers":  []any{"host_metrics", "otlp"},
 						},
 						"metrics/internal": map[string]any{
 							"exporters":  []any{"signalfx"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection"},
 							"receivers":  []any{"prometheus/internal"},
 						},
 						"traces": map[string]any{
 							"exporters":  []any{"otlp_http"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection"},
 							"receivers":  []any{"jaeger", "otlp", "zipkin"},
 						},
 						"logs/entities": map[string]any{
 							"receivers":  []any{"nop"},
-							"processors": []any{"memory_limiter", "batch", "resourcedetection"},
+							"processors": []any{"memory_limiter", "batch", "resource_detection"},
 							"exporters":  []any{"otlp_http/entities"},
 						},
 					},
@@ -581,4 +608,56 @@ func TestDefaultAgentConfig(t *testing.T) {
 			}, 20*time.Second, time.Second)
 		})
 	}
+}
+
+// TestDefaultConfigsDoNotEnableExpvar ensures that none of the default configs expose
+// the zpages expvar page, since it can leak the effective configuration.
+func TestDefaultConfigsDoNotEnableExpvar(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "gateway"},
+		{name: "agent", args: []string{"--config", "/etc/otel/collector/agent_config.yaml"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tc := testutils.NewTestcase(t)
+			defer tc.PrintLogsOnFailure()
+			defer tc.ShutdownOTLPReceiverSink()
+
+			_, shutdown := tc.SplunkOtelCollectorContainer(
+				"",
+				func(collector testutils.Collector) testutils.Collector {
+					return collector.WithArgs(tt.args...).WithEnv(map[string]string{
+						"SPLUNK_ACCESS_TOKEN": "not.real",
+						"SPLUNK_REALM":        "not.real",
+					})
+				},
+			)
+			defer shutdown()
+
+			// servicez is always served by the zpages extension: use it to know that the
+			// extension is up before asserting that expvarz is not being served.
+			require.EventuallyWithT(t, func(c *assert.CollectT) {
+				assert.Equal(c, http.StatusOK, getStatus(t, "http://localhost:55679/debug/servicez"))
+			}, 30*time.Second, 100*time.Millisecond)
+
+			require.Equal(t, http.StatusNotFound, getStatus(t, "http://localhost:55679/debug/expvarz"))
+		})
+	}
+}
+
+func getStatus(t *testing.T, url string) int {
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return 0
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
 }

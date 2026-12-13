@@ -58,20 +58,18 @@ data for [Splunk Observability Cloud](https://www.splunk.com/en_us/products/obse
   More information available
   [here](https://docs.splunk.com/Observability/gdi/opentelemetry/opentelemetry.html#nav-Install-and-configure-Splunk-Distribution-of-OpenTelemetry-Collector).
 
-While it is recommended to use [Splunk
-Forwarders](https://docs.splunk.com/Documentation/Splunk/latest/Data/Usingforwardingagents)
-to send data to [Splunk
-Cloud](https://www.splunk.com/en_us/products/splunk-cloud-platform.html) or [Splunk
-Enterprise](https://www.splunk.com/en_us/products/splunk-enterprise.html),
-Splunk OpenTelemetry Collector can be configured to send data to them via the
-[`splunk_hec`
-exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/splunkhecexporter).
+Splunk OpenTelemetry Collector natively supports sending logs and metrics to
+[Splunk Cloud](https://www.splunk.com/en_us/products/splunk-cloud-platform.html)
+and [Splunk Enterprise](https://www.splunk.com/en_us/products/splunk-enterprise.html).
+See [Collect logs on Linux](docs/getting-started/linux-logs.md).
+[Splunk Forwarders](https://docs.splunk.com/Documentation/Splunk/latest/Data/Usingforwardingagents)
+remain a supported alternative.
 
 ## Current Status
 
 - The Splunk Distribution of the OpenTelemetry Collector is production tested; it is in use by a number of customers in their production environments
 - Customers that use our distribution can receive direct help from official Splunk support within SLA's
-- Customers can use or migrate to the Splunk Distribution of the OpenTelemetry Collector without worrying about future breaking changes to its core configuration experience for metrics and traces collection (OpenTelemetry logs collection configuration is in beta). There may be breaking changes to the Collector's own metrics.
+- Customers can use or migrate to the Splunk Distribution of the OpenTelemetry Collector without worrying about future breaking changes to its core configuration experience for metrics, traces, and log collection. There may be breaking changes to the Collector's own metrics.
 
 ## Getting Started
 
@@ -103,6 +101,7 @@ This distribution is supported on and packaged for a variety of platforms includ
 - [HashiCorp Nomad](./deployments/nomad)
 - Linux
   - [Installer script](./docs/getting-started/linux-installer.md) (recommended for single-host demo/test environments)
+  - [Collect logs on Linux](./docs/getting-started/linux-logs.md)
   - Configuration management (recommended for multi-host production environments)
     - [Ansible](https://galaxy.ansible.com/ui/repo/published/signalfx/splunk_otel_collector/)
     - [Chef](https://supermarket.chef.io/cookbooks/splunk_otel_collector)
@@ -113,6 +112,7 @@ This distribution is supported on and packaged for a variety of platforms includ
   - [Manual](./docs/getting-started/linux-manual.md) including DEB/RPM packages, Docker, and binary
 - Windows
   - [Installer script](./docs/getting-started/windows-installer.md) (recommended for single-host demo/test environments)
+  - [Run with a dedicated service account](./docs/advanced/windows-service-account.md)
   - Configuration management (recommended for multi-host production environments)
     - [Ansible](https://galaxy.ansible.com/ui/repo/published/signalfx/splunk_otel_collector/)
     - [Chef](https://supermarket.chef.io/cookbooks/splunk_otel_collector)
@@ -128,9 +128,8 @@ A variety of default configuration files are provided:
 - [OpenTelemetry
   Collector](https://github.com/signalfx/splunk-otel-collector/tree/main/cmd/otelcol/config/collector)
   see `full_config_linux.yaml` for a commented configuration with links to full
-  documentation. The `logs_config_linux.yaml` is a good starting point for using
-  the collector for collecting application logs on Linux environments.
-  `agent_config.yaml` is the recommended starting configuration for most environments.
+  documentation. `agent_config.yaml` is the recommended starting configuration for
+  most environments. To collect logs, see [Collect logs on Linux](docs/getting-started/linux-logs.md) or [Collect logs on Windows](docs/getting-started/windows-logs.md).
 
 In addition, the following components can be configured:
 
@@ -138,6 +137,7 @@ In addition, the following components can be configured:
   - [Environment variables](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/envvarconfigsource)
   - [Etcd2](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/etcd2configsource)
   - [Include](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/includeconfigsource)
+  - [Splunk Secret Storage](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/splunksecretconfigsource)
   - [Vault](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/vaultconfigsource)
   - [Zookeeper](https://github.com/signalfx/splunk-otel-collector/tree/main/internal/configsource/zookeeperconfigsource)
 - SignalFx Smart Agent
@@ -160,6 +160,102 @@ compatibility on the fly, but configuration files will not be overridden, so you
 manually before the backward compatibility is dropped. For every configuration update use
 [the default agent config](https://github.com/signalfx/splunk-otel-collector/blob/main/cmd/otelcol/config/collector/agent_config.yaml)
 as a reference.
+
+### Upgrading to 0.167.0
+
+Platform-only Linux log installations can now be managed with the OpAMP Supervisor. For a new installation, pass
+`--with-supervisor` and `--splunk-platform-opamp-token <token>` to the installer. The OpAMP bearer token is separate
+from the HEC token, and the installer derives the Platform OpAMP endpoint from `--splunk-platform-url`, including its
+HTTP or HTTPS scheme. HTTPS is recommended because the OpAMP bearer token is sent with this connection.
+Use the Supervisor when you want Splunk Platform Agent Management to remotely configure Collectors and monitor their
+status and effective configuration across hosts. See the Splunk Enterprise documentation for [remote configuration](https://help.splunk.com/en/splunk-enterprise/administer/update-your-deployment/10.6/monitor-and-manage-opentelemetry-collectors/monitoring-the-status-of-opentelemetry-collectors/remote-configuration-of-opentelemetry-collectors)
+and [monitoring Collector status](https://help.splunk.com/en/splunk-enterprise/administer/update-your-deployment/10.6/monitor-and-manage-opentelemetry-collectors/monitoring-the-status-of-opentelemetry-collectors).
+
+To enable the Supervisor on an existing Platform-only installation, first upgrade the Collector to 0.167.0 or later.
+Then set `SPLUNK_OPAMP_SUPERVISOR_ENABLED=true` and `SPLUNK_PLATFORM_OPAMP_TOKEN=<token>` in
+`/etc/otel/collector/splunk-otel-collector.conf` and restart the service. The existing `SPLUNK_PLATFORM_URL` supplies
+the host for the OpAMP endpoint. See the [Linux log collection guide](docs/getting-started/linux-logs.md) for details.
+
+To stop running the Collector under the Supervisor, set `SPLUNK_OPAMP_SUPERVISOR_ENABLED=false` in
+`/etc/otel/collector/splunk-otel-collector.conf` and restart the service. Remote configuration delivered through the
+Supervisor is no longer applied.
+
+### Upgrading to 0.160.0
+
+The Linux DEB/RPM `splunk-otel-auto-instrumentation` package now installs the official [OpenTelemetry
+injector](https://github.com/open-telemetry/opentelemetry-injector) (`libotelinject.so`) instead of the previous
+`libsplunk.so` shim. This is a breaking change for existing auto-instrumentation installations:
+
+- Configuration moves from `/etc/splunk/zeroconfig/` (`java.conf`, `node.conf`, `dotnet.conf`) to
+  `/etc/opentelemetry/injector/` (`default_env.conf` and `injector.conf`). Existing values are not migrated
+  automatically. Before upgrading, migrate any customized `OTEL_*` and `SPLUNK_*` values from `java.conf`,
+  `node.conf`, and `dotnet.conf` into `default_env.conf`; other variables, including `JAVA_TOOL_OPTIONS`,
+  `NODE_OPTIONS`, `CORECLR_*`, and `DOTNET_*`, are ignored going forward. Agent activation paths are now configured
+  in `injector.conf` instead. `default_env.conf` is shared by all runtimes, and runtime-specific values must be set
+  through the relevant application or service environment; if a variable is set in both places, the value in
+  `default_env.conf` takes precedence.
+- During the package upgrade, the legacy `/etc/splunk/zeroconfig/` files are preserved under
+  `/usr/lib/splunk-instrumentation/legacy-zeroconfig/` before that directory is removed, and the `libsplunk.so`
+  entry in `/etc/ld.so.preload` is removed. To remove the preserved legacy configuration during an
+  explicit package removal, set `REMOVE_LEGACY_CONFIG=true` when invoking the package manager; cleanup is skipped if
+  the backup directory is absent. Restart instrumented applications or services, or reboot, after the upgrade.
+- .NET agent files are now installed under `splunk-otel-dotnet/glibc`, with `OTEL_DOTNET_AUTO_HOME` set to that
+  directory, and .NET auto-instrumentation now supports arm64 in addition to amd64.
+- When using the `install.sh` script with `--with-instrumentation` or `--with-systemd-instrumentation` options the
+  script requires an auto-instrumentation package version greater than 0.159.0 and during installation adds the
+  `libotelinject.so` to the `/etc/ld.so.preload` file.
+- When using Ansible, Chef, Puppet, or Salt, do not edit the generated `default_env.conf` directly. Move the settings
+  into the corresponding deployment-tool parameters and upgrade to an injector-compatible version of that deployment
+  module before promoting the new auto-instrumentation package.
+- Support for the new package requires use of the following minimum versions:
+  - Ansible playbook v1.3.0
+  - Chef recipe v0.22.0
+  - Puppet module v0.23.0
+  - Salt module is published with the merge of the `libotelinject.so` [migration](https://github.com/signalfx/splunk-otel-collector/pull/7581) 
+
+
+See the [instrumentation README](instrumentation/README.md) for full activation and configuration details.
+
+### From 0.158.0 to 0.159.0
+
+Linux DEB and RPM packages and Windows installations through MSI or Chocolatey now use `otelcollauncher` as the service entrypoint
+instead of `otelcol`. By default, the launcher starts `otelcol` directly and passes through the existing service arguments,
+so upgrades preserve the previous Collector service behavior. The launcher allows the service to start either `otelcol`
+directly or the OpAMP Supervisor, enabling additional Fleet Management capabilities. See
+[OpenTelemetry Fleet Management](https://help.splunk.com/en/splunk-observability-cloud/manage-data/manage-otel-agents-and-collectors/manage-opentelemetry-agents-and-collectors)
+for details.
+
+For a new Linux installation, pass `--with-supervisor` to the installer script. To enable the OpAMP Supervisor after
+upgrading, set `SPLUNK_OPAMP_SUPERVISOR_ENABLED=true` in `/etc/otel/collector/splunk-otel-collector.conf` and restart the
+service.
+
+For a new Windows installation, pass `-with_supervisor $true` to the installer script. To enable the OpAMP Supervisor after
+upgrading, set `SPLUNK_OPAMP_SUPERVISOR_ENABLED=true` in the service's `Environment` value under
+`HKLM:\SYSTEM\CurrentControlSet\Services\splunk-otel-collector` and restart the service.
+
+To stop running the Collector under OpAMP Supervisor, set `SPLUNK_OPAMP_SUPERVISOR_ENABLED=false` in:
+- Linux: `/etc/otel/collector/splunk-otel-collector.conf`
+- Windows: service's `Environment` value under `HKLM:\SYSTEM\CurrentControlSet\Services\splunk-otel-collector`
+
+Restart the service after changing the setting. The launcher will return to starting `otelcol` directly, without the
+supervisor. When switched back to direct mode, remote configuration delivered through the supervisor is no longer applied.
+
+On Linux DEB and RPM installation or upgrade, the package also now recursively sets the ownership of `/var/lib/otelcol` to
+the service user and group. This ensures the Collector and OpAMP Supervisor can write files in existing
+and new subdirectories of the shared state directory.
+
+### From 0.157.0 to 0.158.0
+
+[OpenTelemetry has deprecated `deployment.environment` in favor of `deployment.environment.name`](https://opentelemetry.io/docs/specs/semconv/registry/attributes/deployment/).
+The Collector's optional deployment environment configuration and the `--deployment-environment` (Linux) and `-deployment_env` (Windows) installer
+options now use `deployment.environment.name`.
+
+If `deployment.environment` is still required, use that name instead in the applicable configuration. For instrumented
+applications, set `OTEL_RESOURCE_ATTRIBUTES=deployment.environment=<value>`. The Ansible, Chef, Puppet, and Salt integrations can pass the deprecated key
+through their generic resource-attribute option.
+
+The installer deployment environment option will use the new attribute name. To keep the deprecated attribute, replace only that attribute in
+`OTEL_RESOURCE_ATTRIBUTES`, preserve all other attributes, and restart the instrumented applications or IIS.
 
 ### From 0.150.0 to 0.151.0
 

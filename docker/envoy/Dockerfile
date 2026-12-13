@@ -1,1 +1,1 @@
-FROM envoyproxy/envoy:v1.38-latest
+FROM envoyproxy/envoy:v1.40-latest

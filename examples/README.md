@@ -20,6 +20,12 @@ This example showcases how the agent works with Splunk Enterprise and an existin
 
 [Read more...](./prometheus-federation)
 
+## [PromQL receiver with bearer token authentication](./promql-bearertokenauth)
+
+This example shows the PromQL receiver querying a bearer-token-protected Prometheus API.
+
+[Read more...](./promql-bearertokenauth)
+
 ## [Nomad](./nomad)
 
 The demo job deploys the Splunk OpenTelemetry Collector as `agent` and `gateway`, `load generators`, to collect metrics and traces and export them using the `SignalFx` exporter.
@@ -39,6 +45,20 @@ This example showcases how the collector can follow a file and send its contents
 ## [Sending logs with different sourcetypes to Splunk Enterprise](./otel-logs-with-sourcetypes-splunk)
 
 This example showcases how the collector can select different sourcetypes per log sources.
+
+## [Monitoring a systemd timer](./systemd-timer-monitoring)
+
+This example showcases how the collector can monitor a script run periodically via a systemd timer, using the journald receiver to capture its execution logs and a generic `ExecStopPost=` script to report the exit status of any systemd job as a metric.
+
+[Read more...](./systemd-timer-monitoring)
+
+## [Monitoring a Windows Scheduled Task](./windows-task-scheduler-monitoring)
+
+This example showcases how the collector can monitor a script run periodically via Windows Task Scheduler,
+using the `windows_event_log` receiver to capture scheduler and application logs and a generic PowerShell
+wrapper to report the exit status of any scheduled task as a metric.
+
+[Read more...](./windows-task-scheduler-monitoring)
 
 # Dependencies
 

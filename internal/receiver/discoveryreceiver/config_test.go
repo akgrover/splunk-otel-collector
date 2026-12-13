@@ -23,8 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/confmaptest"
-	"go.opentelemetry.io/collector/confmap/xconfmap"
 )
 
 func TestValidConfig(t *testing.T) {
@@ -104,7 +104,7 @@ func TestReceiverCreatorFactoryAndConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, component.MustNewType("receiver_creator"), factory.Type())
 
-	require.NoError(t, xconfmap.Validate(rCfg))
+	require.NoError(t, confmap.Validate(rCfg))
 
 	creatorCfg, ok := rCfg.(*receivercreator.Config)
 	require.True(t, ok)
@@ -134,4 +134,30 @@ func TestReceiverCreatorFactoryAndConfig(t *testing.T) {
 		},
 	}
 	require.Equal(t, expectedTemplate, receiverTemplate)
+}
+
+func TestReceiverEntry_Marshal(t *testing.T) {
+	cfg := Config{
+		Receivers: map[component.ID]ReceiverEntry{
+			component.MustNewID("mysql"): {
+				Config: map[string]any{
+					"password": "p",
+					"endpoint": "e",
+				},
+				ResourceAttributes: map[string]string{
+					"receiver_attribute": "receiver_attribute_value",
+				},
+				Rule: mustNewRule(`type == "container" && name matches "(?i)redis"`),
+			},
+		},
+	}
+
+	cm := confmap.New()
+	require.NoError(t, cm.Marshal(cfg))
+
+	receivers := cm.ToStringMap()["receivers"].(map[string]any)
+	mysql := receivers["mysql"].(map[string]any)
+	assert.Equal(t, map[string]any{"password": "[REDACTED]", "endpoint": "e"}, mysql["config"])
+	assert.NotEmpty(t, mysql["resource_attributes"])
+	assert.NotEmpty(t, mysql["rule"])
 }

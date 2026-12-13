@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### 💡 Enhancements 💡
+
+- Add host log collection to Splunk Platform with `splunk_platform_token`,
+  `splunk_platform_url`, and optional `splunk_platform_logs_index` role variables.
+  Support Platform-only installs and merge the agent config when an Observability
+  access token is also supplied. Platform log collection requires Collector
+  package version `v0.154.0` or later, which includes the Platform log config files.
+  On Windows, the settings are applied by MSI during installation or upgrade;
+  rerunning the role with the same version does not reconfigure an existing install.
+  Upgrade `splunk_otel_collector_version`, or uninstall and reinstall the same
+  version, to apply changed settings.
+
+## ansible-v1.3.0
+
+### 🛑 Breaking changes 🛑
+
+- Linux auto-instrumentation now uses the official OpenTelemetry Injector for package versions newer than `0.159.0` (or `latest`). The role manages `/etc/opentelemetry/injector/` and `libotelinject.so`, removes the legacy `/etc/splunk/zeroconfig/` configuration during upgrades, and continues to support the legacy layout for package versions through `0.159.0`. .NET auto-instrumentation is also supported on arm64 for newer package versions.
+
+  Existing values are not migrated automatically. Before upgrading, copy custom `OTEL_*` and `SPLUNK_*` values from `/etc/splunk/zeroconfig/{java,node,dotnet}.conf` to `/etc/opentelemetry/injector/default_env.conf`; variables with other prefixes, including `JAVA_TOOL_OPTIONS`, `NODE_OPTIONS`, `CORECLR_*`, and `DOTNET_*`, are ignored. The shared `default_env.conf` applies to all runtimes, while runtime- or service-specific values must be configured in the relevant application or service environment. When a variable is set in both places, the value from `default_env.conf` takes precedence, preserving the injector's behavior. The `/etc/ld.so.preload` entry changes from `/usr/lib/splunk-instrumentation/libsplunk.so` to `/usr/lib/splunk-instrumentation/libotelinject.so`, and legacy configuration files are removed during the upgrade. Restart instrumented applications or services, or reboot, after updating the preload entry or configuration.
+
+## ansible-v1.2.0
+
+### 💡 Enhancements 💡
+
+- Recursively set the ownership of collector config (`/etc/otel/collector`) and state (`/var/lib/otelcol`) directories to the configured service user and group on Linux.
+
 ## ansible-v1.1.0
 
 ### 🛑 Breaking changes 🛑

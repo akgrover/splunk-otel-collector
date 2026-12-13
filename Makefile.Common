@@ -38,6 +38,10 @@ GOTEST_OPT?= -race -v -timeout 180s --tags=$(GO_BUILD_TAGS)
 else
 GOTEST_OPT?= -v -timeout 180s --tags=$(GO_BUILD_TAGS)
 endif
+# Pin the Go toolchain so local builds match the version in go.mod and CI.
+# Override with e.g. `make lint GOTOOLCHAIN=go1.27.3` or via the environment.
+GOTOOLCHAIN?=go1.26.12
+export GOTOOLCHAIN
 GOCMD?= go
 GOTEST=$(GOCMD) test
 GOOS=$(shell $(GOCMD) env GOOS)
@@ -47,6 +51,7 @@ MDLINKCHECK=markdown-link-check
 MISSPELL=misspell -error
 MISSPELL_CORRECTION=misspell -w
 CHLOGGEN=chloggen
+MULTIMOD=multimod
 LINT=golangci-lint
 # BUILD_TYPE should be one of (dev, release).
 BUILD_TYPE?=release
@@ -91,9 +96,10 @@ test:
 	$(GOTEST) $(GOTEST_OPT) $(ALL_PKG_DIRS)
 
 ifeq ($(COVER_TESTING),true)
-# These variables and targets are expensive to build, so only build if explicitly requested
+# These variables and targets are expensive to build, so only build if explicitly requested.
+# Package patterns keep the -coverpkg argument below the Windows command-line limit.
+COVER_PKGS := $(shell find . $(EXCLUDE_MODS) $(FIND_MOD_ARGS) -execdir $(GOCMD) list -m -f '{{.Path}}/...' \; | tr "\n" "," )
 
-COVER_PKGS := $(shell find . $(EXCLUDE_MODS) $(FIND_MOD_ARGS) -execdir $(GOCMD) list ./... \; | tr "\n" "," )
 COVER_DIR?=coverage
 COVER_DIR_ABS?=$(SRC_ROOT)/$(COVER_DIR)
 TEST_COVER_DIR?=$(SRC_ROOT)/tests/$(COVER_DIR)
@@ -103,8 +109,8 @@ COVER_TESTING_INTEGRATION_OPTS?=$(COVER_OPTS) -args -test.gocoverdir="$(TEST_COV
 
 .PHONY: test-with-codecov
 test-with-codecov:
-	mkdir -p $(COVER_DIR)
-	$(GOTEST) $(GOTEST_OPT) ./... $(COVER_OPTS)
+	mkdir -p $(COVER_DIR_ABS)
+	$(GOTEST) $(GOTEST_OPT) ./... $(COVER_TESTING_OPTS)
 
 endif
 

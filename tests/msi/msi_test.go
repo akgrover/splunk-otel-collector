@@ -35,15 +35,23 @@ import (
 	"golang.org/x/text/transform"
 )
 
+const supervisorEnabledProperty = "SPLUNK_OPAMP_SUPERVISOR_ENABLED"
+
 // Test structure for MSI installation tests
 type msiTest struct {
 	name                   string
 	collectorMSIProperties map[string]string
 	genericMSIProperties   map[string]string
+	expectedCustomEnvVars  map[string]string
 	skipUninstall          bool
 	skipSvcStart           bool
 	skipSvcStop            bool
 }
+
+const (
+	localSystemServiceAccount = "LocalSystem"
+	virtualServiceAccount     = `NT SERVICE\splunk-otel-collector`
+)
 
 func TestMSI(t *testing.T) {
 	msiInstallerPath := getInstallerPath(t)
@@ -60,6 +68,13 @@ func TestMSI(t *testing.T) {
 			collectorMSIProperties: map[string]string{
 				"SPLUNK_ACCESS_TOKEN": "fakeToken",
 				"COLLECTOR_SVC_ARGS":  "--discovery --set=processors.batch.timeout=10s",
+			},
+		},
+		{
+			name: "localsystem-service-account",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":         "fakeToken",
+				"SPLUNK_SERVICE_ACCOUNT_TYPE": "localsystem",
 			},
 		},
 		{
@@ -91,6 +106,23 @@ func TestMSI(t *testing.T) {
 			},
 		},
 		{
+			name: "custom-environment-variables",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":          "fakeToken",
+				"GOMEMLIMIT":                   "128MiB",
+				"SPLUNK_ENVIRONMENT_VARIABLES": "CUSTOM_LIST=a%2Cb%2cc,CUSTOM_SPECIAL=a%3Bb%3Dc%25%20%22%5B%5D,CUSTOM_EMPTY=,CUSTOM_PLUS=a+b,CUSTOM_ONCE=%252C,GOMEMLIMIT=256MiB,splunk_access_token=customToken",
+			},
+			expectedCustomEnvVars: map[string]string{
+				"CUSTOM_LIST":         "a,b,c",
+				"CUSTOM_SPECIAL":      "a;b=c% \"[]",
+				"CUSTOM_EMPTY":        "",
+				"CUSTOM_PLUS":         "a+b",
+				"CUSTOM_ONCE":         "%2C",
+				"GOMEMLIMIT":          "256MiB",
+				"SPLUNK_ACCESS_TOKEN": "customToken",
+			},
+		},
+		{
 			name: "platform-logs",
 			collectorMSIProperties: map[string]string{
 				"SPLUNK_ACCESS_TOKEN":         "fakeToken",
@@ -107,6 +139,34 @@ func TestMSI(t *testing.T) {
 			collectorMSIProperties: map[string]string{
 				"SPLUNK_ACCESS_TOKEN": "fakeToken",
 				"SPLUNK_CONFIG":       `C:\ProgramData\Splunk\OpenTelemetry Collector\agent_config.yaml`,
+			},
+		},
+		{
+			name: "splunk-config-and-platform-logs",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":         "fakeToken",
+				"SPLUNK_CONFIG":               `C:\ProgramData\Splunk\OpenTelemetry Collector\agent_config.yaml`,
+				"SPLUNK_PLATFORM_URL":         "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":       "platformToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX":  "otel_logs",
+				"SPLUNK_SETUP_COLLECTOR_MODE": "agent",
+			},
+		},
+		{
+			name: "platform-metrics",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+				"SPLUNK_SETUP_COLLECTOR_MODE":   "agent",
+			},
+		},
+		{
+			name: "supervisor-enabled",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":     "fakeToken",
+				supervisorEnabledProperty: "true",
 			},
 		},
 	}
@@ -163,6 +223,14 @@ func TestMSILaunchConditions(t *testing.T) {
 		expectedLogMessage     string
 	}{
 		{
+			name: "invalid-custom-environment",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":          "fakeToken",
+				"SPLUNK_ENVIRONMENT_VARIABLES": "KEY=value,invalid-entry",
+			},
+			expectedLogMessage: "SPLUNK_ENVIRONMENT_VARIABLES must contain comma-separated KEY=VALUE entries",
+		},
+		{
 			name: "platform-url-requires-platform-token",
 			collectorMSIProperties: map[string]string{
 				"SPLUNK_ACCESS_TOKEN": "fakeToken",
@@ -177,6 +245,32 @@ func TestMSILaunchConditions(t *testing.T) {
 				"SPLUNK_PLATFORM_TOKEN": "platformToken",
 			},
 			expectedLogMessage: "SPLUNK_PLATFORM_URL is required when SPLUNK_PLATFORM_TOKEN is set.",
+		},
+		{
+			name: "platform-logs-index-requires-platform-url",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":        "fakeToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX": "otel_logs",
+			},
+			expectedLogMessage: "SPLUNK_PLATFORM_URL is required when SPLUNK_PLATFORM_LOGS_INDEX is set.",
+		},
+		{
+			name: "platform-metrics-index-requires-platform-url",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedLogMessage: "SPLUNK_PLATFORM_URL is required when SPLUNK_PLATFORM_METRICS_INDEX is set.",
+		},
+		{
+			name: "platform-not-supported-in-gateway-mode",
+			collectorMSIProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":         "fakeToken",
+				"SPLUNK_SETUP_COLLECTOR_MODE": "gateway",
+				"SPLUNK_PLATFORM_URL":         "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":       "platformToken",
+			},
+			expectedLogMessage: "Splunk Platform ingestion is not supported in gateway mode.",
 		},
 	}
 
@@ -196,12 +290,15 @@ func TestExpectedCollectorServiceArgs(t *testing.T) {
 	collectorConfigDir := filepath.Join(os.Getenv("PROGRAMDATA"), "Splunk", "OpenTelemetry Collector")
 	defaultConfigArg := "--config " + quotedIfRequired(filepath.Join(collectorConfigDir, "agent_config.yaml"))
 	logsConfigArg := "--config " + quotedIfRequired(filepath.Join(collectorConfigDir, "splunk_logs_config_windows.yaml"))
+	metricsConfigArg := "--config " + quotedIfRequired(filepath.Join(collectorConfigDir, "splunk_metrics_config_windows.yaml"))
 	mergeAppendFeatureGateArg := "--feature-gates=confmap.enableMergeAppendOption"
+	splunkConfigArg := `--config "C:\custom\config.yaml"`
 
 	tests := []struct {
-		name          string
-		msiProperties map[string]string
-		expectedArgs  string
+		name                         string
+		msiProperties                map[string]string
+		expectedArgs                 string
+		expectMergeAppendFeatureGate bool
 	}{
 		{
 			name: "default-config-only",
@@ -211,7 +308,7 @@ func TestExpectedCollectorServiceArgs(t *testing.T) {
 			expectedArgs: defaultConfigArg,
 		},
 		{
-			name: "logs-config-only",
+			name: "default-platform-logs-config-only",
 			msiProperties: map[string]string{
 				"SPLUNK_PLATFORM_URL":   "http://localhost:8088/services/collector",
 				"SPLUNK_PLATFORM_TOKEN": "platformToken",
@@ -219,13 +316,66 @@ func TestExpectedCollectorServiceArgs(t *testing.T) {
 			expectedArgs: logsConfigArg,
 		},
 		{
-			name: "default-and-logs-configs",
+			name: "logs-index-config-only",
+			msiProperties: map[string]string{
+				"SPLUNK_PLATFORM_URL":        "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":      "platformToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX": "otel_logs",
+			},
+			expectedArgs: logsConfigArg,
+		},
+		{
+			name: "metrics-index-config-only",
+			msiProperties: map[string]string{
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs: metricsConfigArg,
+		},
+		{
+			name: "logs-and-metrics-index-configs",
+			msiProperties: map[string]string{
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX":    "otel_logs",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs:                 strings.Join([]string{logsConfigArg, metricsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "default-and-default-platform-logs-configs",
 			msiProperties: map[string]string{
 				"SPLUNK_ACCESS_TOKEN":   "fakeToken",
 				"SPLUNK_PLATFORM_URL":   "http://localhost:8088/services/collector",
 				"SPLUNK_PLATFORM_TOKEN": "platformToken",
 			},
-			expectedArgs: strings.Join([]string{defaultConfigArg, logsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectedArgs:                 strings.Join([]string{defaultConfigArg, logsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "default-and-metrics-index-configs",
+			msiProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs:                 strings.Join([]string{defaultConfigArg, metricsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "default-and-logs-and-metrics-index-configs",
+			msiProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX":    "otel_logs",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs:                 strings.Join([]string{defaultConfigArg, logsConfigArg, metricsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
 		},
 		{
 			// SPLUNK_CONFIG (set by the Puppet/Ansible modules) must be
@@ -246,6 +396,55 @@ func TestExpectedCollectorServiceArgs(t *testing.T) {
 			},
 			expectedArgs: `--feature-gates=foo --config "C:\custom\config.yaml"`,
 		},
+		{
+			// SPLUNK_CONFIG is the base config and the platform configs are
+			// merged on top of it, same as install.sh --collector-config.
+			name: "splunk-config-and-platform-logs",
+			msiProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":   "fakeToken",
+				"SPLUNK_CONFIG":         `C:\custom\config.yaml`,
+				"SPLUNK_PLATFORM_URL":   "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN": "platformToken",
+			},
+			expectedArgs:                 strings.Join([]string{splunkConfigArg, logsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "splunk-config-and-platform-metrics",
+			msiProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_CONFIG":                 `C:\custom\config.yaml`,
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs:                 strings.Join([]string{splunkConfigArg, metricsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "splunk-config-and-platform-logs-and-metrics",
+			msiProperties: map[string]string{
+				"SPLUNK_ACCESS_TOKEN":           "fakeToken",
+				"SPLUNK_CONFIG":                 `C:\custom\config.yaml`,
+				"SPLUNK_PLATFORM_URL":           "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN":         "platformToken",
+				"SPLUNK_PLATFORM_LOGS_INDEX":    "otel_logs",
+				"SPLUNK_PLATFORM_METRICS_INDEX": "otel_metrics",
+			},
+			expectedArgs:                 strings.Join([]string{splunkConfigArg, logsConfigArg, metricsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
+		{
+			name: "splunk-config-and-platform-logs-with-user-svc-args",
+			msiProperties: map[string]string{
+				"COLLECTOR_SVC_ARGS":    "--feature-gates=foo",
+				"SPLUNK_CONFIG":         `C:\custom\config.yaml`,
+				"SPLUNK_PLATFORM_URL":   "http://localhost:8088/services/collector",
+				"SPLUNK_PLATFORM_TOKEN": "platformToken",
+			},
+			expectedArgs:                 strings.Join([]string{"--feature-gates=foo", splunkConfigArg, logsConfigArg, mergeAppendFeatureGateArg}, " "),
+			expectMergeAppendFeatureGate: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -254,9 +453,9 @@ func TestExpectedCollectorServiceArgs(t *testing.T) {
 			assert.Equal(t, tt.expectedArgs, actualArgs)
 			assert.Equal(
 				t,
-				strings.Count(actualArgs, "--config") == 2,
+				tt.expectMergeAppendFeatureGate,
 				strings.Contains(actualArgs, mergeAppendFeatureGateArg),
-				"merge append feature gate must be present only when two --config entries are present",
+				"merge append feature gate presence does not match expectation",
 			)
 		})
 	}
@@ -358,7 +557,7 @@ func runMsiTest(t *testing.T, test msiTest, msiInstallerPath string) {
 	svcConfig, err := service.Config()
 	require.NoError(t, err, "Failed to get service configuration")
 
-	assertServiceConfiguration(t, test.collectorMSIProperties, svcConfig)
+	assertServiceConfiguration(t, test.collectorMSIProperties, test.expectedCustomEnvVars, svcConfig)
 }
 
 func startServiceIfStopped(t *testing.T, service *mgr.Service) {
@@ -403,11 +602,15 @@ func runMsiInstallFailureTest(t *testing.T, test msiTest, msiInstallerPath, expe
 	assert.Contains(t, installLog, expectedLogMessage)
 }
 
-func assertServiceConfiguration(t *testing.T, msiProperties map[string]string, svcConfig mgr.Config) {
+func assertServiceConfiguration(t *testing.T, msiProperties, expectedCustomEnvVars map[string]string, svcConfig mgr.Config) {
 	programDataDir := os.Getenv("PROGRAMDATA")
 	require.NotEmpty(t, programDataDir, "PROGRAMDATA environment variable is not set")
 	programFilesDir := os.Getenv("PROGRAMFILES")
 	require.NotEmpty(t, programFilesDir, "PROGRAMFILES environment variable is not set")
+	installDir := filepath.Join(programFilesDir, "Splunk", "OpenTelemetry Collector")
+	for _, executable := range []string{"otelcol.exe", "otelcollauncher.exe", "opampsupervisor.exe"} {
+		assert.FileExists(t, filepath.Join(installDir, executable))
+	}
 
 	installRealm := optionalInstallPropertyOrDefault(msiProperties, "SPLUNK_REALM", "us0")
 	ingestURL := optionalInstallPropertyOrDefault(msiProperties, "SPLUNK_INGEST_URL", "https://ingest."+installRealm+".observability.splunkcloud.com")
@@ -417,13 +620,17 @@ func assertServiceConfiguration(t *testing.T, msiProperties map[string]string, s
 	}
 
 	configFileName := installMode + "_config.yaml"
-	configFileFullName := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", configFileName)
+	collectorProgramDataDir := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector")
+	configFileFullName := filepath.Join(collectorProgramDataDir, configFileName)
 	assert.FileExists(t, configFileFullName)
 	assert.NoFileExists(t, filepath.Join(programFilesDir, "Splunk", "OpenTelemetry Collector", configFileName))
 	if msiProperties["SPLUNK_PLATFORM_URL"] != "" {
 		logsConfigFileName := "splunk_logs_config_windows.yaml"
 		assert.FileExists(t, filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", logsConfigFileName))
 		assert.NoFileExists(t, filepath.Join(programFilesDir, "Splunk", "OpenTelemetry Collector", logsConfigFileName))
+		metricsConfigFileName := "splunk_metrics_config_windows.yaml"
+		assert.FileExists(t, filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", metricsConfigFileName))
+		assert.NoFileExists(t, filepath.Join(programFilesDir, "Splunk", "OpenTelemetry Collector", metricsConfigFileName))
 	}
 
 	expectedEnvVars := map[string]string{
@@ -448,6 +655,8 @@ func assertServiceConfiguration(t *testing.T, msiProperties map[string]string, s
 		"SPLUNK_PLATFORM_URL",
 		"SPLUNK_PLATFORM_TOKEN",
 		"SPLUNK_PLATFORM_LOGS_INDEX",
+		"SPLUNK_PLATFORM_METRICS_INDEX",
+		supervisorEnabledProperty,
 	} {
 		if value, ok := msiProperties[key]; ok {
 			expectedEnvVars[key] = value
@@ -455,10 +664,66 @@ func assertServiceConfiguration(t *testing.T, msiProperties map[string]string, s
 	}
 
 	// Verify the environment variables set for the service
+	for key, value := range expectedCustomEnvVars {
+		expectedEnvVars[key] = value
+	}
 	svcEnvVars := getServiceEnvVars(t, "splunk-otel-collector")
 	assert.Equal(t, expectedEnvVars, svcEnvVars)
 
 	assert.Equal(t, expectedServiceCommand(t, expectedCollectorServiceArgs(t, msiProperties)), svcConfig.BinaryPathName)
+
+	if msiProperties[supervisorEnabledProperty] == "true" {
+		supervisorDir := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", "supervisor")
+		require.Eventually(t, func() bool {
+			_, configErr := os.Stat(filepath.Join(supervisorDir, "supervisor_config.yaml"))
+			_, runtimeConfigErr := os.Stat(filepath.Join(supervisorDir, "supervisor_runtime_config.yaml"))
+			return configErr == nil && runtimeConfigErr == nil
+		}, 10*time.Second, 500*time.Millisecond, "Supervisor configuration files were not created")
+	}
+
+	expectedServiceAccount := virtualServiceAccount
+	if msiProperties["SPLUNK_SERVICE_ACCOUNT_TYPE"] == "localsystem" {
+		expectedServiceAccount = localSystemServiceAccount
+	}
+	assert.Equal(t, expectedServiceAccount, svcConfig.ServiceStartName)
+
+	assertCollectorDirectoryAcl(t, installDir, "", "")
+	assertCollectorDirectoryAcl(t, collectorProgramDataDir, "", "")
+	if expectedServiceAccount == virtualServiceAccount {
+		assertCollectorDirectoryAcl(t, installDir, virtualServiceAccount, "ReadAndExecute")
+		assertCollectorDirectoryAcl(t, collectorProgramDataDir, virtualServiceAccount, "ReadAndExecute")
+		assertCollectorDirectoryAcl(t, filepath.Join(collectorProgramDataDir, "FileStorage"), virtualServiceAccount, "Modify")
+		assertCollectorDirectoryAcl(t, filepath.Join(collectorProgramDataDir, "FileStorage", "Temp"), virtualServiceAccount, "Modify")
+		assertCollectorDirectoryAcl(t, filepath.Join(collectorProgramDataDir, "supervisor"), virtualServiceAccount, "Modify")
+	}
+}
+
+func assertCollectorDirectoryAcl(t *testing.T, path, account, rights string) {
+	t.Helper()
+
+	output, err := exec.Command("icacls", path).CombinedOutput()
+	require.NoErrorf(t, err, "Failed to read Collector directory ACL for %q: %s", path, output)
+
+	acl := string(output)
+	if account == "" {
+		assert.NotContainsf(t, acl, "(I)", "Collector directory ACL for %q should be protected: %s", path, acl)
+		return
+	}
+
+	expectedRight := map[string]string{
+		"ReadAndExecute": "(RX)",
+		"Modify":         "(M)",
+	}[rights]
+	require.NotEmptyf(t, expectedRight, "Unsupported expected ACL right %q", rights)
+
+	for _, rule := range strings.Split(acl, "\n") {
+		if strings.Contains(strings.ToLower(rule), strings.ToLower(account)) {
+			assert.Containsf(t, rule, expectedRight, "Collector directory ACL for %q should grant %s %s: %s", path, account, rights, acl)
+			return
+		}
+	}
+
+	require.Failf(t, "Service account ACL is missing", "Collector directory ACL for %q should grant %s %s: %s", path, account, rights, acl)
 }
 
 func optionalInstallPropertyOrDefault(msiProperties map[string]string, key, defaultValue string) string {
@@ -525,22 +790,32 @@ func expectedCollectorServiceArgs(t *testing.T, msiProperties map[string]string)
 	collectorServiceArgs = strings.Trim(collectorServiceArgs, "\"")
 	collectorServiceArgs = strings.ReplaceAll(collectorServiceArgs, "\"\"", "\"")
 
-	if splunkConfig, ok := msiProperties["SPLUNK_CONFIG"]; ok {
-		return appendServiceArg(collectorServiceArgs, `--config "`+splunkConfig+`"`)
-	}
-
-	if msiProperties["SPLUNK_ACCESS_TOKEN"] != "" {
+	splunkConfig := msiProperties["SPLUNK_CONFIG"]
+	if splunkConfig != "" {
+		collectorServiceArgs = appendServiceArg(collectorServiceArgs, `--config "`+splunkConfig+`"`)
+	} else if msiProperties["SPLUNK_ACCESS_TOKEN"] != "" {
 		installMode := optionalInstallPropertyOrDefault(msiProperties, "SPLUNK_SETUP_COLLECTOR_MODE", "agent")
 		configFileFullName := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", installMode+"_config.yaml")
 		collectorServiceArgs = appendServiceArg(collectorServiceArgs, "--config "+quotedIfRequired(configFileFullName))
 	}
 
-	if msiProperties["SPLUNK_PLATFORM_URL"] != "" {
+	logsEnabled := msiProperties["SPLUNK_PLATFORM_URL"] != "" &&
+		(msiProperties["SPLUNK_PLATFORM_LOGS_INDEX"] != "" || msiProperties["SPLUNK_PLATFORM_METRICS_INDEX"] == "")
+	metricsEnabled := msiProperties["SPLUNK_PLATFORM_URL"] != "" && msiProperties["SPLUNK_PLATFORM_METRICS_INDEX"] != ""
+	mergeConfigsEnabled := msiProperties["SPLUNK_PLATFORM_URL"] != "" &&
+		(msiProperties["SPLUNK_ACCESS_TOKEN"] != "" || splunkConfig != "" || (logsEnabled && metricsEnabled))
+
+	if logsEnabled {
 		logsConfigFileFullName := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", "splunk_logs_config_windows.yaml")
 		collectorServiceArgs = appendServiceArg(collectorServiceArgs, "--config "+quotedIfRequired(logsConfigFileFullName))
 	}
 
-	if msiProperties["SPLUNK_ACCESS_TOKEN"] != "" && msiProperties["SPLUNK_PLATFORM_URL"] != "" {
+	if metricsEnabled {
+		metricsConfigFileFullName := filepath.Join(programDataDir, "Splunk", "OpenTelemetry Collector", "splunk_metrics_config_windows.yaml")
+		collectorServiceArgs = appendServiceArg(collectorServiceArgs, "--config "+quotedIfRequired(metricsConfigFileFullName))
+	}
+
+	if mergeConfigsEnabled {
 		collectorServiceArgs = appendServiceArg(collectorServiceArgs, "--feature-gates=confmap.enableMergeAppendOption")
 	}
 
@@ -559,7 +834,7 @@ func expectedServiceCommand(t *testing.T, collectorServiceArgs string) string {
 	require.NotEmpty(t, programFilesDir, "PROGRAMFILES environment variable is not set")
 
 	collectorDir := filepath.Join(programFilesDir, "Splunk", "OpenTelemetry Collector")
-	collectorExe := filepath.Join(collectorDir, "otelcol") + ".exe"
+	collectorExe := filepath.Join(collectorDir, "otelcollauncher.exe")
 
 	if collectorServiceArgs == "" {
 		return quotedIfRequired(collectorExe)
