@@ -5,7 +5,7 @@ change_type: new_component
 component: config
 
 # A brief description of the change.  Surround your text with quotes ("") if it needs to start with a backtick (`).
-note: "Add a CyberArk config source (`cyberark:`) that retrieves credentials from the CyberArk Credential Provider via the local CLIPasswordSDK binary"
+note: "Add a CyberArk config source (`cyberark:`) with local Credential Provider and Central Credential Provider retrieval"
 
 # One or more tracking issues related to the change
 issues: [7741]
@@ -14,7 +14,8 @@ issues: [7741]
 # These lines will be padded with 2 spaces and then inserted directly into the document.
 # Use pipe (|) for multiline entries.
 subtext: |
-  Each config source instance is pinned to a single CyberArk object via `app_id`, `safe`,
-  and `object`. References such as `${cyberark:Password}` and `${cyberark:UserName}` select
-  fields from the retrieved account. Set `auto_refresh: true` with a `poll_interval` to
-  trigger a collector config reload when the credential rotates.
+  Use `app_id` with `safe` and `object`, or use a Safe-scoped `query`.
+  References such as `${cyberark:Password}` and `${cyberark:UserName}` select
+  fields from a single retrieved account. With `auto_refresh: true`, the
+  Collector reloads when a valid retrieval returns changed config values and
+  logs and retries provider failures without requesting a reload.

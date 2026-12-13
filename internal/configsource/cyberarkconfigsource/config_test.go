@@ -46,7 +46,7 @@ func TestCyberArkLoadConfig(t *testing.T) {
 		"cyberark": &Config{
 			SourceSettings: configsource.NewSourceSettings(component.MustNewID(typeStr)),
 			RetrievalMode:  retrievalModeCP,
-			BinaryPath:     defaultBinaryPath,
+			Timeout:        defaultTimeout,
 			AppID:          "collector-app",
 			Safe:           "DBSecrets",
 			Object:         "prod-db",
@@ -56,6 +56,7 @@ func TestCyberArkLoadConfig(t *testing.T) {
 			SourceSettings: configsource.NewSourceSettings(component.MustNewIDWithName(typeStr, "auto")),
 			RetrievalMode:  retrievalModeCP,
 			BinaryPath:     "/opt/CARKaim/sdk/CLIPasswordSDK",
+			Timeout:        defaultTimeout,
 			AppID:          "collector-app",
 			Safe:           "DBSecrets",
 			Folder:         "Root",

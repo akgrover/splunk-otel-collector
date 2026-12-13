@@ -18,34 +18,24 @@ package cyberarkconfigsource
 import (
 	"bytes"
 	"context"
-	"fmt"
+	"errors"
 	"os/exec"
+	"regexp"
+	"runtime"
 	"strings"
+	"time"
 )
 
-// outputDelimiter is a rare token used to join the requested -o fields on a single line so
-// they can be split back apart positionally. It must not appear inside credential values.
+// The delimiter must not occur in a credential or property returned by the SDK.
 const outputDelimiter = "@#@"
 
-// defaultFolder is used when no folder is configured.
-const defaultFolder = "Root"
+const maxResponseBytes = 64 << 10
 
-// outputField couples a logical selector name (exposed to references, e.g. "UserName")
-// with the CyberArk output attribute requested via the -o flag (e.g. "PassProps.UserName").
 type outputField struct {
-	// key is the logical name selected by a reference, e.g. ${cyberark:UserName}.
-	key string
-	// attr is the CyberArk attribute name passed to CLIPasswordSDK's -o flag.
+	key  string
 	attr string
 }
 
-// outputFields is the fixed, ordered list of attributes requested from CLIPasswordSDK.
-// The order is significant: the CLI emits values in this order joined by outputDelimiter,
-// and parseOutput maps them back positionally.
-//
-// Parsing assumption: CLIPasswordSDK emits every requested -o field, in order, on a single
-// line; attributes that are unset on the object still emit an empty positional value so the
-// field count stays stable. A configurable field list is a possible future extension.
 var outputFields = []outputField{
 	{key: "Password", attr: "Password"},
 	{key: "UserName", attr: "PassProps.UserName"},
@@ -55,95 +45,158 @@ var outputFields = []outputField{
 	{key: "Name", attr: "Name"},
 	{key: "Safe", attr: "Safe"},
 	{key: "Folder", attr: "Folder"},
+	{key: "PasswordChangeInProcess", attr: "PasswordChangeInProcess"},
 }
 
-// commandRunner runs an external command and returns its stdout. It is injectable so tests
-// can exercise the retriever without the real CLIPasswordSDK binary.
 type commandRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
-// Error wrapper types to help with testability.
-type (
-	errCLIExec     struct{ error }
-	errParseOutput struct{ error }
-)
-
-// cpRetriever fetches a CyberArk object via the local CLIPasswordSDK (Credential Provider).
 type cpRetriever struct {
 	runner     commandRunner
 	binaryPath string
 	appID      string
-	safe       string
-	folder     string
-	object     string
+	query      string
+	reason     string
 }
 
 func newCPRetriever(cfg *Config) *cpRetriever {
+	binaryPath := cfg.BinaryPath
+	if binaryPath == "" {
+		binaryPath = defaultBinaryPath
+	}
+	query := cfg.Query
+	if query == "" {
+		query = "Safe=" + cfg.Safe
+		if cfg.Folder != "" {
+			query += ";Folder=" + cfg.Folder
+		}
+		query += ";Object=" + cfg.Object
+	}
 	return &cpRetriever{
-		binaryPath: cfg.BinaryPath,
-		appID:      cfg.AppID,
-		safe:       cfg.Safe,
-		folder:     cfg.Folder,
-		object:     cfg.Object,
 		runner:     execCommandRunner,
+		binaryPath: binaryPath,
+		appID:      cfg.AppID,
+		query:      query,
+		reason:     cfg.Reason,
 	}
 }
 
-// buildArgs constructs the CLIPasswordSDK GetPassword argument list.
 func (r *cpRetriever) buildArgs() []string {
-	folder := r.folder
-	if folder == "" {
-		folder = defaultFolder
+	prefix := "-"
+	if runtime.GOOS == "windows" {
+		prefix = "/"
 	}
-
-	attrs := make([]string, len(outputFields))
-	for i, f := range outputFields {
-		attrs[i] = f.attr
+	attrs := make([]string, 0, len(outputFields))
+	for _, f := range outputFields {
+		attrs = append(attrs, f.attr)
 	}
-
-	return []string{
+	args := []string{
 		"GetPassword",
-		"-p", "AppDescs.AppID=" + r.appID,
-		"-p", fmt.Sprintf("Query=Safe=%s;Folder=%s;Object=%s", r.safe, folder, r.object),
-		"-o", strings.Join(attrs, ","),
-		"-d", outputDelimiter,
+		prefix + "p", "AppDescs.AppID=" + r.appID,
+		prefix + "p", "Query=" + r.query,
+		prefix + "p", "QueryFormat=Exact",
+		prefix + "p", "FailRequestOnPasswordChange=true",
+		prefix + "o", strings.Join(attrs, ","),
+		prefix + "d", outputDelimiter,
 	}
+	if r.reason != "" {
+		args = append(args, prefix+"p", "Reason="+r.reason)
+	}
+	return args
 }
 
-func (r *cpRetriever) retrieve(ctx context.Context) (map[string]any, error) {
+func (r *cpRetriever) retrieve(ctx context.Context) (map[string]string, error) {
 	out, err := r.runner(ctx, r.binaryPath, r.buildArgs()...)
 	if err != nil {
-		return nil, &errCLIExec{fmt.Errorf("CLIPasswordSDK invocation failed: %w", err)}
+		var failure *retrievalError
+		if errors.As(err, &failure) {
+			return nil, failure
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &retrievalError{kind: failureSDK}
 	}
-
-	return parseOutput(out)
+	return parseCPOutput(out)
 }
 
-// parseOutput splits the delimiter-joined CLI output positionally and maps each value to its
-// logical field key. A count mismatch is treated as an error rather than misassigning values.
-func parseOutput(out []byte) (map[string]any, error) {
-	line := strings.TrimRight(string(out), "\r\n")
-	parts := strings.Split(line, outputDelimiter)
+func parseCPOutput(out []byte) (map[string]string, error) {
+	parts := strings.Split(strings.TrimRight(string(out), "\r\n"), outputDelimiter)
 	if len(parts) != len(outputFields) {
-		return nil, &errParseOutput{fmt.Errorf("expected %d fields in CLIPasswordSDK output, got %d", len(outputFields), len(parts))}
+		return nil, &retrievalError{kind: failureResponse}
 	}
-
-	fields := make(map[string]any, len(outputFields))
-	for i, f := range outputFields {
-		fields[f.key] = parts[i]
+	fields := make(map[string]string, len(parts)-1)
+	for i, field := range outputFields {
+		value := parts[i]
+		switch field.key {
+		case "PasswordChangeInProcess":
+			if err := checkRotationFlag(value); err != nil {
+				return nil, err
+			}
+		case "Password":
+			fields[field.key] = value
+		default:
+			if value == "<na>" {
+				continue
+			}
+			if value == "<null>" {
+				value = ""
+			}
+			fields[field.key] = value
+		}
 	}
 	return fields, nil
 }
 
-// execCommandRunner is the production commandRunner backed by os/exec.
-func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// #nosec G204 -- name and args are derived from validated, static collector config,
-	// not from untrusted input.
-	cmd := exec.CommandContext(ctx, name, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+func checkRotationFlag(value string) error {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "false":
+		return nil
+	case "true":
+		return &retrievalError{kind: failureRotation}
+	default:
+		return &retrievalError{kind: failureResponse}
 	}
-	return stdout.Bytes(), nil
+}
+
+var vendorCodePattern = regexp.MustCompile("\\b[A-Z]{5}[0-9]{3}[A-Z]\\b")
+
+// sdkOutput caps retained command output while letting the child finish writing.
+type sdkOutput struct {
+	buffer   bytes.Buffer
+	overflow bool
+}
+
+func (b *sdkOutput) Write(p []byte) (int, error) {
+	size := len(p)
+	if room := maxResponseBytes - b.buffer.Len(); size > room {
+		p = p[:room]
+		b.overflow = true
+	}
+	_, _ = b.buffer.Write(p)
+	return size, nil
+}
+
+func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
+	// #nosec G204 -- the executable is configured by the operator and the SDK receives separate arguments.
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = time.Second
+	var stdout, stderr sdkOutput
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		for _, output := range [][]byte{stderr.buffer.Bytes(), stdout.buffer.Bytes()} {
+			for _, match := range vendorCodePattern.FindAll(output, -1) {
+				if failure := vendorFailure(string(match)); failure != nil {
+					return nil, failure
+				}
+			}
+		}
+		return nil, &retrievalError{kind: failureSDK}
+	}
+	if stdout.overflow {
+		return nil, &retrievalError{kind: failureResponse}
+	}
+	return stdout.buffer.Bytes(), nil
 }

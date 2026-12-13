@@ -34,7 +34,7 @@ func TestCyberArkFactory_CreateConfigSource(t *testing.T) {
 	baseCfg := func() *Config {
 		return &Config{
 			RetrievalMode: retrievalModeCP,
-			BinaryPath:    defaultBinaryPath,
+			Timeout:       defaultTimeout,
 			AppID:         "collector-app",
 			Safe:          "DBSecrets",
 			Object:        "prod-db",
@@ -49,7 +49,7 @@ func TestCyberArkFactory_CreateConfigSource(t *testing.T) {
 	}{
 		{
 			name:    "unsupported_mode",
-			mutate:  func(c *Config) { c.RetrievalMode = "ccp" },
+			mutate:  func(c *Config) { c.RetrievalMode = "unsupported" },
 			wantErr: &errUnsupportedMode{},
 		},
 		{
@@ -108,7 +108,62 @@ func TestCyberArkFactory_CreateConfigSource(t *testing.T) {
 func TestCyberArkFactory_CreateDefaultConfig(t *testing.T) {
 	cfg := NewFactory().CreateDefaultConfig().(*Config)
 	assert.Equal(t, retrievalModeCP, cfg.RetrievalMode)
-	assert.Equal(t, defaultBinaryPath, cfg.BinaryPath)
+	assert.Empty(t, cfg.BinaryPath)
 	assert.Equal(t, defaultPollInterval, cfg.PollInterval)
+	assert.Equal(t, defaultTimeout, cfg.Timeout)
 	assert.False(t, cfg.AutoRefresh)
+}
+
+func TestValidateSharedLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		cfg  Config
+		ok   bool
+	}{
+		{name: "fixed", cfg: Config{Safe: "dev", Object: "account"}, ok: true},
+		{name: "dual account", cfg: Config{Query: "Safe=dev;Address=db.example;VirtualUsername=monitor"}, ok: true},
+		{name: "query by user", cfg: Config{Query: "safe=dev;UserName=monitor;"}, ok: true},
+		{name: "mixed", cfg: Config{Safe: "dev", Query: "Safe=dev;Object=account"}},
+		{name: "query without safe", cfg: Config{Query: "UserName=monitor"}},
+		{name: "blank query", cfg: Config{Query: " "}},
+		{name: "duplicate property", cfg: Config{Query: "Safe=dev;Object=one;object=two"}},
+		{name: "invalid fixed value", cfg: Config{Safe: "dev", Object: "account;Safe=other"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.validateLookup()
+			if tt.ok {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestCCPRejectsInsecureOrAmbiguousSettings(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(*Config)
+		expect string
+	}{
+		{"binary path", func(c *Config) { c.BinaryPath = "/mock-sdk" }, "binary_path"},
+		{"http", func(c *Config) { c.CCP.Endpoint = "http://ccp.example/api/Accounts" }, "HTTPS"},
+		{"userinfo", func(c *Config) { c.CCP.Endpoint = "https://user:secret@ccp.example/api/Accounts" }, "HTTPS"},
+		{"skip verification", func(c *Config) { c.CCP.TLS.InsecureSkipVerify = true }, "verify"},
+		{"missing key", func(c *Config) { c.CCP.TLS.CertFile = "/mock-cert" }, "ccp.tls"},
+		{"invalid method", func(c *Config) { c.CCP.RequestMethod = "put" }, "request_method"},
+		{"nonpositive timeout", func(c *Config) { c.Timeout = 0 }, "timeout"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			factory := NewFactory()
+			cfg := factory.CreateDefaultConfig().(*Config)
+			cfg.RetrievalMode = retrievalModeCCP
+			cfg.AppID, cfg.Safe, cfg.Object = "test", "dev", "sql"
+			cfg.CCP = &CCPConfig{Endpoint: "https://ccp.example/api/Accounts"}
+			tt.change(cfg)
+			_, err := factory.CreateConfigSource(t.Context(), cfg, zap.NewNop())
+			require.ErrorContains(t, err, tt.expect)
+			assert.NotContains(t, err.Error(), "secret")
+		})
+	}
 }

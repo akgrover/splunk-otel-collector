@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/component"
@@ -31,12 +32,12 @@ const (
 	// The "type" of CyberArk config sources in configuration.
 	typeStr = "cyberark"
 
-	defaultPollInterval = 1 * time.Minute
+	defaultPollInterval = time.Minute
 	defaultBinaryPath   = "CLIPasswordSDK"
+	defaultTimeout      = 35 * time.Second
 
-	// retrievalModeCP is the Credential Provider backend, accessed via the local
-	// CLIPasswordSDK binary. It is currently the only supported mode.
-	retrievalModeCP = "cp"
+	retrievalModeCP  = "cp"
+	retrievalModeCCP = "ccp"
 )
 
 // Private error types to help with testability.
@@ -58,35 +59,85 @@ func (c *cyberarkFactory) CreateDefaultConfig() configsource.Settings {
 	return &Config{
 		SourceSettings: configsource.NewSourceSettings(component.MustNewID(typeStr)),
 		RetrievalMode:  retrievalModeCP,
-		BinaryPath:     defaultBinaryPath,
 		PollInterval:   defaultPollInterval,
+		Timeout:        defaultTimeout,
 	}
 }
 
-func (c *cyberarkFactory) CreateConfigSource(_ context.Context, settings configsource.Settings, logger *zap.Logger) (configsource.ConfigSource, error) {
-	cyberarkCfg := settings.(*Config)
-
-	if cyberarkCfg.RetrievalMode != retrievalModeCP {
-		return nil, &errUnsupportedMode{fmt.Errorf("unsupported retrieval_mode %q, only %q is currently supported", cyberarkCfg.RetrievalMode, retrievalModeCP)}
+func (c *cyberarkFactory) CreateConfigSource(ctx context.Context, settings configsource.Settings, logger *zap.Logger) (configsource.ConfigSource, error) {
+	cfg := *settings.(*Config)
+	switch cfg.RetrievalMode {
+	case "", retrievalModeCP:
+		cfg.RetrievalMode = retrievalModeCP
+		if cfg.CCP != nil {
+			return nil, errors.New("ccp settings require retrieval_mode: ccp")
+		}
+	case retrievalModeCCP:
+		if cfg.BinaryPath != "" {
+			return nil, errors.New("binary_path is only supported in cp mode")
+		}
+		if cfg.CCP == nil {
+			return nil, errors.New("ccp.endpoint is required in ccp mode")
+		}
+	default:
+		return nil, &errUnsupportedMode{errors.New("retrieval_mode must be cp or ccp")}
 	}
 
-	if cyberarkCfg.AppID == "" {
+	if strings.TrimSpace(cfg.AppID) == "" {
 		return nil, &errMissingAppID{errors.New("app_id cannot be empty")}
 	}
-
-	if cyberarkCfg.Safe == "" {
-		return nil, &errMissingSafe{errors.New("safe cannot be empty")}
+	if err := cfg.validateLookup(); err != nil {
+		return nil, err
 	}
-
-	if cyberarkCfg.Object == "" {
-		return nil, &errMissingObject{errors.New("object cannot be empty")}
-	}
-
-	if cyberarkCfg.AutoRefresh && cyberarkCfg.PollInterval <= 0 {
+	if cfg.AutoRefresh && cfg.PollInterval <= 0 {
 		return nil, &errNonPositivePollInterval{errors.New("poll_interval must be positive when auto_refresh is enabled")}
 	}
+	if cfg.Timeout <= 0 {
+		return nil, errors.New("timeout must be positive")
+	}
+	return newConfigSource(ctx, &cfg, logger)
+}
 
-	return newConfigSource(cyberarkCfg, logger)
+func (c *Config) validateLookup() error {
+	if c.Query != "" {
+		if c.Safe != "" || c.Folder != "" || c.Object != "" {
+			return errors.New("query cannot be combined with safe, folder, or object")
+		}
+		return validateQuery(c.Query)
+	}
+	if strings.TrimSpace(c.Safe) == "" {
+		return &errMissingSafe{errors.New("safe cannot be empty")}
+	}
+	if strings.TrimSpace(c.Object) == "" {
+		return &errMissingObject{errors.New("object cannot be empty")}
+	}
+	for _, item := range []struct{ name, value string }{
+		{"safe", c.Safe}, {"object", c.Object}, {"folder", c.Folder},
+	} {
+		if strings.ContainsAny(item.value, ";\x00\r\n") {
+			return fmt.Errorf("%s contains an unsupported character", item.name)
+		}
+	}
+	return nil
+}
+
+func validateQuery(query string) error {
+	fields := map[string]string{}
+	for field := range strings.SplitSeq(strings.TrimSuffix(query, ";"), ";") {
+		key, value, ok := strings.Cut(field, "=")
+		key = strings.ToLower(strings.TrimSpace(key))
+		if !ok || key == "" || strings.ContainsAny(key, " \t\x00\r\n") || strings.ContainsAny(value, "\x00\r\n") {
+			return errors.New("query must contain semicolon-separated property=value terms")
+		}
+		if _, exists := fields[key]; exists {
+			return errors.New("query contains a duplicate property")
+		}
+		fields[key] = strings.TrimSpace(value)
+	}
+	if fields["safe"] == "" || (fields["object"] == "" && fields["username"] == "" && fields["virtualusername"] == "") {
+		return errors.New("query requires Safe and one of Object, UserName, or VirtualUsername")
+	}
+	return nil
 }
 
 // NewFactory creates a factory for CyberArk ConfigSource objects.
